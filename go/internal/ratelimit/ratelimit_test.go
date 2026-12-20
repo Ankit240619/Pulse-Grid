@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/redis/go-redis/v9"
+
+	"pulsegrid/internal/testenv"
 )
 
 // Integration test: runs against REDIS_ADDR (e.g. the compose stack's
@@ -18,7 +20,7 @@ func TestLimiter(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	ctx := context.Background()
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skipf("redis unavailable at %s: %v", addr, err)
+		testenv.Unavailable(t, "redis unavailable at %s: %v", addr, err)
 	}
 	l := New(rdb, 1, 10) // 1 token/s, burst 10
 	l.prefix = "rl:test:" + t.Name() + ":"

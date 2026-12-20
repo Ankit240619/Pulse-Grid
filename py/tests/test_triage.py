@@ -251,16 +251,6 @@ def test_correlate_falls_back(agent, mode):
 
 
 @pytest.fixture
-def pg_settings(tmp_path: Path) -> Settings:
-    s = Settings(out_dir=str(tmp_path), dry_run=True)
-    try:
-        psycopg.connect(s.postgres_dsn, connect_timeout=2).close()
-    except psycopg.OperationalError:
-        pytest.skip("postgres not reachable")
-    return s
-
-
-@pytest.fixture
 def test_release(pg_settings: Settings):
     """A private release, so tests never touch (or attach to) live regressions."""
     version = f"test-{uuid.uuid4().hex[:8]}"

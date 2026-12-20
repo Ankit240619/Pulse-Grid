@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"pulsegrid/internal/testenv"
 )
 
 // Integration test against REDIS_ADDR (default: compose stack); skipped when
@@ -19,7 +21,7 @@ func TestRotatingBloom(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	ctx := context.Background()
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skipf("redis unavailable: %v", err)
+		testenv.Unavailable(t, "redis unavailable: %v", err)
 	}
 	prefix := "test:bf:" + t.Name() + ":"
 	b := New(rdb, Options{Prefix: prefix, Bucket: 10 * time.Minute, Window: time.Hour, ErrorRate: 0.001, Capacity: 1000})

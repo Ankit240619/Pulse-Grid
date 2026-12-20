@@ -63,18 +63,27 @@ class Engine:
     def __init__(self, s: Settings, ch: CHClient, pg: ConnectionPool, producer: Producer) -> None:
         self.s, self.ch, self.pg, self.producer = s, ch, pg, producer
 
-    def run_once(self, now: datetime) -> dict[str, Any]:
+    def run_once(self, now: datetime, release_ids: list[int] | None = None) -> dict[str, Any]:
+        """Run detection for the latest sealed window.
+
+        `release_ids` scopes the run to specific releases (used by integration
+        tests and manual re-runs). A scoped run neither checks nor records
+        engine_runs, so it never blocks or duplicates the scheduled fleet run.
+        """
         s = self.s
+        scoped = release_ids is not None
         started = datetime.now(UTC)
         start, end = queries.sealed_window(now, s.window_minutes, s.allowed_lateness_minutes)
 
         with self.pg.connection() as conn:
-            if conn.execute("SELECT 1 FROM engine_runs WHERE window_end = %s", (end,)).fetchone():
+            if not scoped and conn.execute("SELECT 1 FROM engine_runs WHERE window_end = %s", (end,)).fetchone():
                 return {"skipped": True, "window_end": end}
-            releases = [
-                Release(**r)
-                for r in conn.execute("SELECT * FROM releases WHERE status = 'rolling_out' ORDER BY id").fetchall()
-            ]
+            rows = (
+                conn.execute("SELECT * FROM releases WHERE id = ANY(%s) ORDER BY id", (release_ids,))
+                if scoped
+                else conn.execute("SELECT * FROM releases WHERE status = 'rolling_out' ORDER BY id")
+            ).fetchall()
+            releases = [Release(**r) for r in rows]
 
         tests: list[Test] = []
         frames: list[tuple[list[Test], queries.DeviceFrame, queries.DeviceFrame]] = []
@@ -110,12 +119,13 @@ class Engine:
                     emitted += 1
             gated = sum(t.result.gated for t in tests)
             breaches = sum(t.breach for t in tests)
-            conn.execute(
-                """INSERT INTO engine_runs (started_at, finished_at, window_start, window_end,
+            if not scoped:
+                conn.execute(
+                    """INSERT INTO engine_runs (started_at, finished_at, window_start, window_end,
                                             tests, skipped, breaches, emitted)
                    VALUES (%s, now(), %s, %s, %s, %s, %s, %s)""",
-                (started, start, end, len(tests) - gated, gated, breaches, emitted),
-            )
+                    (started, start, end, len(tests) - gated, gated, breaches, emitted),
+                )
         self.producer.flush(30)
 
         TESTS.labels("tested").set(len(tests) - gated)

@@ -39,6 +39,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 markers = ["integration: needs the compose stack (ClickHouse/Postgres/Redis)"]
 
 [tool.mypy]
