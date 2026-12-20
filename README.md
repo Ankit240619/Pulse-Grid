@@ -140,13 +140,22 @@ scripts/  demo.sh (end-to-end acceptance), gen_dashboards.py
 ## Testing
 
 ```bash
-make test    # Go: unit + Redis integration. Python: unit + Postgres integration (skips without the stack)
+make test    # Go + Python suites; integration tests use the running stack (skipped if it is down)
 make demo    # end-to-end acceptance against the running stack
 ```
 
-Highlights:
-- Gateway table tests for every poison type, gzip bombs and 429 `Retry-After`.
-- Stream-processor tests prove the flush order (insert, then late produce, then Bloom, then commit) and that a failed insert never reaches Bloom or the commit.
-- A Monte-Carlo check that the false-alarm rate under the null stays within the bound.
-- A slice-specific fault is found only in its slice.
-- Four concurrent workers file exactly one issue.
+CI runs every suite on each push and pull request against real **Redis, Postgres and ClickHouse**. The databases are loaded from the same migration, seed and DDL files as `docker-compose.yml` (`scripts/ci-services.sh`). `REQUIRE_INTEGRATION=1` turns "service unreachable" skips into failures, so a broken CI setup can't pass silently.
+
+| Layer | What is covered |
+|---|---|
+| Gateway | Every poison type, gzip bombs, auth, 429 + `Retry-After`, DLQ routing |
+| Stream processor | Flush order and crash safety (no Bloom or commit without a successful insert), in-poll and cross-poll dedup, late routing |
+| Redis | Token-bucket limiter and rotating Bloom filters against a real Redis |
+| ClickHouse writer | Go insert column mapping matches the schema; both materialized views pick rows up |
+| Statistics | Power on a +25% shift, false-alarm rate under the null (Monte Carlo), sample gate, BH, zero-baseline guard |
+| Attribution | Regional and fleet echoes explained by the faulty model; independent faults both kept; fleet-wide faults kept |
+| Query layer + API | Synthetic fleet with a known fault in ClickHouse: compare (incl. `exclude`), cache hit equals miss, timeseries, validation, 404s |
+| Engine | Real two-window run on Postgres + ClickHouse: confirms after 2 windows, doesn't double-count a window, suppresses echoes |
+| Triage | 4 concurrent workers file exactly one issue; co-symptom attach; fleet parent; suppression; LLM to heuristic fallback |
+
+Integration tests use throwaway release versions and clean up after themselves, so they are safe to run against a live demo stack.
