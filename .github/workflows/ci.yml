@@ -26,6 +26,8 @@ jobs:
           breaking: ${{ github.event_name == 'pull_request' }}
           breaking_against: ${{ github.event.repository.clone_url }}#branch=main
           push: false
+          # Results show in the job log; posting a PR comment would need write access for the token.
+          pr_comment: false
 
   go:
     runs-on: ubuntu-latest
