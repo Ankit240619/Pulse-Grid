@@ -1,0 +1,53 @@
+## {{ metric }} regressed {{ "%+.1f"|format(100 * st.effect_pct) }}% in {{ release_name }} ({{ slice_label }})
+
+{{ summary }}
+
+**Blast radius:** `{{ blast.classification }}`{% if blast_affected %} ({{ blast_affected }}){% endif %}
+
+
+### Statistical evidence
+
+| | Version | Devices | {{ center|capitalize }} of device means ({{ unit }}) |
+|---|---|---:|---:|
+| Baseline | `{{ event.baseline_version }}` | {{ "{:,}".format(st.n_base) }} | {{ "%.4g"|format(st.baseline_value) }} |
+| Candidate | `{{ event.candidate_version }}` | {{ "{:,}".format(st.n_cand) }} | {{ "%.4g"|format(st.candidate_value) }} |
+
+- Relative change: **{{ "%+.1f"|format(100 * st.effect_pct) }}%** (practical threshold: {{ "%.0f"|format(100 * min_effect) }}%)
+- One-sided Mann-Whitney U on per-device means: p = {{ "%.2e"|format(st.p_value) }}, BH-adjusted q = {{ "%.2e"|format(st.q_value) }} (alpha = {{ alpha }})
+- Rank-biserial effect size r = {{ "%.3f"|format(st.effect_r) }}
+- Window: {{ event.window_start.strftime("%Y-%m-%d %H:%M") }} to {{ event.window_end.strftime("%H:%M") }} UTC; confirmed in {{ event.consecutive_breaches }} consecutive windows
+
+### Blast radius by dimension
+{% for dim, d in blast.dimensions.items() %}
+
+**{{ dim }}**: {{ "%.0f"|format(100 * d.affected_share) }}% of candidate devices independently affected{% if d.explained_groups %}; {{ d.explained_groups|join(", ") }} only worse because of {{ slice_label }} devices{% endif %}
+
+
+| Group | Devices (cand / base) | Change | q | Regressed |
+|---|---:|---:|---:|:---:|
+{% for g in d.groups -%}
+| {{ g.group }} | {{ g.candidate_devices }} / {{ g.baseline_devices }} | {% if g.delta_pct is not none %}{{ "%+.1f"|format(g.delta_pct) }}%{% else %}n/a{% endif %} | {% if g.q_value is not none %}{{ "%.1e"|format(g.q_value) }}{% else %}gated{% endif %} | {{ {"yes": "yes", "explained": "echo"}.get(g.status, "") }} |
+{% endfor %}
+{% endfor %}
+
+### Suspected commits
+{% if suspects %}
+| # | Commit | Confidence | Why |
+|---|---|---:|---|
+{% for s in suspects -%}
+| {{ loop.index }} | `{{ s.sha[:10] }}` {{ s.title }} | {{ "%.0f"|format(100 * s.confidence) }}% | {{ s.rationale }} |
+{% endfor %}
+
+{% else %}
+No commit in this release matched the symptoms.
+
+{% endif %}
+### Links
+- [Compare by device model]({{ links.compare_by_model }})
+- [Compare by region]({{ links.compare_by_region }})
+- [Timeseries]({{ links.timeseries }})
+- [Evidence API]({{ links.evidence }})
+- [Grafana]({{ links.grafana }})
+
+---
+<sub>Filed by PulseGrid triage ({{ mode }} mode). Fingerprint `{{ event.fingerprint }}`. Further detections update this regression instead of opening new issues.</sub>

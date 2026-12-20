@@ -1,0 +1,315 @@
+name: pulsegrid
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-go-service: &go-service
+  <<: *restart
+  image: pulsegrid-go:dev
+  build: ../go
+
+x-py-service: &py-service
+  <<: *restart
+  image: pulsegrid-py:dev
+  build: ../py
+  environment: &py-env
+    CLICKHOUSE_HOST: clickhouse
+    CLICKHOUSE_PORT: "8123"
+    POSTGRES_DSN: postgresql://pulsegrid:pulsegrid@postgres:5432/pulsegrid
+    REDIS_URL: redis://redis:6379/0
+    KAFKA_BROKERS: redpanda:9092
+    PUBLIC_API_URL: http://localhost:8080
+    GRAFANA_URL: http://localhost:3000
+    WINDOW_MINUTES: ${WINDOW_MINUTES:-30}
+
+services:
+  # ---------------------------------------------------------------- control plane (Python)
+  api:
+    <<: *py-service
+    command: ["uvicorn", "pulsegrid.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres-seed:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  engine:
+    <<: *py-service
+    command: ["python", "-m", "pulsegrid.engine"]
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres-seed:
+        condition: service_completed_successfully
+      redpanda-init:
+        condition: service_completed_successfully
+
+  triage:
+    <<: *py-service
+    command: ["python", "-m", "pulsegrid.triage"]
+    environment:
+      <<: *py-env
+      TRIAGE_API_URL: http://api:8000
+      TRIAGE_LLM: ${TRIAGE_LLM:-auto}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      DRY_RUN: ${DRY_RUN:-true}
+      OUT_DIR: /app/out/issues
+    volumes:
+      - ../out:/app/out
+    depends_on:
+      api:
+        condition: service_started
+      redpanda-init:
+        condition: service_completed_successfully
+
+  caddy:
+    <<: *restart
+    image: caddy:2-alpine
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      - api
+      - gateway
+
+  # ---------------------------------------------------------------- data plane (Go)
+  gateway:
+    <<: *go-service
+    command: ["gateway"]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      SCHEMA_REGISTRY_URL: http://redpanda:8081
+      REDIS_ADDR: redis:6379
+      API_KEYS: ${API_KEYS:-dev-key}
+      RATE_LIMIT_EVENTS_PER_SEC: "5"
+      RATE_LIMIT_BURST: "600"
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/healthz || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  streamproc:
+    <<: *go-service
+    command: ["streamproc"]
+    environment: &streamproc-env
+      MODE: main
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_ADDR: redis:6379
+      CLICKHOUSE_ADDR: clickhouse:9000
+      FLUSH_MAX_ROWS: "10000"
+      FLUSH_MAX_DELAY: 5s
+      ALLOWED_LATENESS: 15m
+    depends_on: &streamproc-deps
+      redpanda-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  streamproc-late:
+    <<: *go-service
+    command: ["streamproc"]
+    environment:
+      <<: *streamproc-env
+      MODE: late-backfill
+    depends_on: *streamproc-deps
+
+  simulator:
+    <<: *go-service
+    command: ["simulator"]
+    environment:
+      GATEWAY_URL: http://gateway:8090
+      API_KEY: dev-key
+      DEVICES: ${SIM_DEVICES:-50000}
+      SEND_INTERVAL: ${SIM_INTERVAL:-60s}
+      LATE_RATE: "0.05"
+      DUP_RATE: "0.02"
+      POISON_RATE: "0.005"
+      ABUSER_RPS: "20"
+    ports:
+      - "8091:8091"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- streaming
+  redpanda:
+    <<: *restart
+    image: redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+    ports:
+      - "19092:19092"
+      - "18081:18081"
+      - "19644:9644"
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redpanda-init:
+    image: redpandadata/redpanda:v26.3.2
+    entrypoint: ["/bin/bash", "/bootstrap.sh"]
+    volumes:
+      - ./redpanda/bootstrap.sh:/bootstrap.sh:ro
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  console:
+    <<: *restart
+    image: redpandadata/console:latest
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      SCHEMAREGISTRY_ENABLED: "true"
+      SCHEMAREGISTRY_URLS: http://redpanda:8081
+      REDPANDA_ADMINAPI_ENABLED: "true"
+      REDPANDA_ADMINAPI_URLS: http://redpanda:9644
+    ports:
+      - "8088:8080"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- storage
+  clickhouse:
+    <<: *restart
+    image: clickhouse/clickhouse-server:26.12
+    environment:
+      CLICKHOUSE_DB: pulsegrid
+      CLICKHOUSE_USER: pulsegrid
+      CLICKHOUSE_PASSWORD: pulsegrid
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    ports:
+      - "8123:8123"
+      - "19000:9000"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # The image has no shell; DESCRIBE errors until the init schema exists.
+      test: ["CMD", "clickhouse-client", "-u", "pulsegrid", "--password", "pulsegrid", "-q", "DESCRIBE TABLE pulsegrid.device_metrics_5m_mv"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    <<: *restart
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: pulsegrid
+      POSTGRES_USER: pulsegrid
+      POSTGRES_PASSWORD: pulsegrid
+    ports:
+      - "15432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulsegrid -d pulsegrid"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  postgres-migrate:
+    image: amacneil/dbmate:latest
+    environment:
+      DATABASE_URL: postgres://pulsegrid:pulsegrid@postgres:5432/pulsegrid?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /db/migrations
+      DBMATE_NO_DUMP_SCHEMA: "true"
+    command: ["--wait", "up"]
+    volumes:
+      - ./postgres/migrations:/db/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres-seed:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: pulsegrid
+    command: ["psql", "-h", "postgres", "-U", "pulsegrid", "-d", "pulsegrid", "-v", "ON_ERROR_STOP=1", "-f", "/seed/demo_seed.sql"]
+    volumes:
+      - ./postgres/seed:/seed:ro
+    depends_on:
+      postgres-migrate:
+        condition: service_completed_successfully
+
+  redis:
+    <<: *restart
+    image: redis:8.12-alpine
+    command: ["redis-server", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction", "--save", ""]
+    ports:
+      - "16379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # ---------------------------------------------------------------- observability
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=3d
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    <<: *restart
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_PLUGINS_PREINSTALL: grafana-clickhouse-datasource
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/fleet-health.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - clickhouse
+      - postgres
+
+volumes:
+  redpanda-data:
+  clickhouse-data:
+  postgres-data:

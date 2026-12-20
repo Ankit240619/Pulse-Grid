@@ -1,0 +1,18 @@
+{
+	admin off
+	servers {
+		protocols h1 h2c
+	}
+}
+
+# One public origin for the whole API surface (spec Stage 5):
+#   POST /v1/ingest/*  -> Go gateway (HTTP/2 cleartext upstream)
+#   everything else    -> FastAPI analytics service (incl. /docs)
+:8080 {
+	handle /v1/ingest/* {
+		reverse_proxy h2c://gateway:8090
+	}
+	handle {
+		reverse_proxy api:8000
+	}
+}

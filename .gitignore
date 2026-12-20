@@ -1,0 +1,15 @@
+# build / env
+/bin/
+/out/
+.env
+*.local
+.DS_Store
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+# go
+go/coverage.out

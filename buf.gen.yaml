@@ -1,0 +1,11 @@
+version: v2
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: pulsegrid/internal/pb
+plugins:
+  # Installed by `make tools` (go install google.golang.org/protobuf/cmd/protoc-gen-go).
+  - local: protoc-gen-go
+    out: go/internal/pb
+    opt: paths=source_relative

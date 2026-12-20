@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package pulsegrid.v1;
+
+// DeviceMetricEvent is one telemetry sample emitted by an edge device.
+// proto3 has no `required`: the ingestion gateway treats empty strings and
+// zero timestamps as missing and routes such events to telemetry.dlq.
+message DeviceMetricEvent {
+  string event_id = 1; // UUIDv4 for idempotency
+  string device_id = 2; // Kafka partition key
+  string device_model = 3; // e.g., "Phone16-Pro"
+  string os_version = 4; // e.g., "18.2.0"
+  string app_version = 5; // e.g., "4.12.1"
+  string region = 6; // e.g., "us-east"
+  int64 event_timestamp_ms = 7; // Event time on device
+  double battery_drain_pct_hr = 8;
+  uint32 cpu_wakeups_min = 9;
+  uint32 cold_launch_ms = 10;
+  uint32 ui_hang_count = 11;
+  uint32 thermal_state = 12; // 0=nominal, 1=fair, 2=serious, 3=critical
+}
+
+// TelemetryBatch is the body of POST /v1/ingest/batch (gzip-compressed).
+message TelemetryBatch {
+  repeated DeviceMetricEvent events = 1;
+}

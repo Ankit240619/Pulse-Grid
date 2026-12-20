@@ -1,0 +1,124 @@
+{
+  "uid": "pulsegrid-regressions",
+  "title": "PulseGrid / Regressions",
+  "tags": [
+    "pulsegrid"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Open regressions",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "rawSql": "SELECT r.name AS release, g.metric, COALESCE(NULLIF((SELECT string_agg(key || '=' || value, ', ') FROM jsonb_each_text(g.slice)), ''), 'fleet') AS slice, round((100 * g.effect_pct)::numeric, 1) AS \"effect %\", g.q_value AS q, g.n_cand AS \"candidate devices\", g.blast_radius->>'classification' AS blast_radius, g.suspects->0->>'title' AS top_suspect, g.triage_mode, g.detection_count AS detections, g.issue_url, g.last_detected_at FROM regressions g JOIN releases r ON r.id = g.release_id WHERE g.status = 'open' AND g.parent_id IS NULL ORDER BY g.last_detected_at DESC",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Engine runs: tests and breaches per window",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "rawSql": "SELECT window_end AS time, tests, skipped AS gated, breaches, emitted FROM engine_runs WHERE $__timeFilter(window_end) ORDER BY 1",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Effect size history of open regressions",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "rawSql": "SELECT o.window_end AS time, g.metric || ' ' || COALESCE(g.slice->>'device_model', g.slice->>'region', 'fleet') AS metric, 100 * o.effect_pct AS value FROM regression_observations o JOIN regressions g ON g.id = o.regression_id WHERE $__timeFilter(o.window_end) AND g.status = 'open' ORDER BY 1",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ],
+  "editable": true
+}
